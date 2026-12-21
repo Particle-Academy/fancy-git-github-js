@@ -99,8 +99,10 @@ export class GitHubApiError extends GitError {
     requestId?: string;
     rateLimit?: RateLimit;
     cause?: unknown;
+    /** For a network failure (status 0): why, already scrubbed of any credential. */
+    reason?: string;
   }, rateLimited = false) {
-    const what = init.githubMessage ?? (init.status === 0 ? "network error" : `HTTP ${init.status}`);
+    const what = init.githubMessage ?? (init.status === 0 ? `network error${init.reason ? `: ${init.reason}` : ""}` : `HTTP ${init.status}`);
     super(
       errorCodeFor(init.status, rateLimited),
       `GitHub API ${init.status} ${init.method} ${init.url}: ${what}${init.requestId ? ` (request ${init.requestId})` : ""}`,
@@ -178,6 +180,32 @@ function trimTrailingSlashes(value: string): string {
   return value.slice(0, end);
 }
 
+/**
+ * Remove this exact token from text, whatever its shape: a server, or a proxy
+ * in front of it, can echo the credential back. A token under 8 characters is
+ * left alone rather than mangle unrelated text.
+ */
+function scrub(text: string, token: string | undefined): string {
+  return token && token.length >= 8 ? text.split(token).join("[REDACTED]") : text;
+}
+
+/** `scrub` over every string in a decoded JSON value. */
+function scrubDeep(value: unknown, token: string | undefined): unknown {
+  if (typeof value === "string") return scrub(value, token);
+  if (Array.isArray(value)) return value.map((item) => scrubDeep(item, token));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key, token), scrubDeep(item, token)]));
+  }
+  return value;
+}
+
+/** Why a fetch failed, from the error and its cause, as text only: no object that holds the request survives. */
+function failureReason(error: unknown): string {
+  const e = error as { name?: unknown; message?: unknown; cause?: { message?: unknown } } | null;
+  const parts = [e?.message, e?.cause?.message].filter((part): part is string => typeof part === "string" && part !== "");
+  return parts.length > 0 ? parts.join(": ") : typeof e?.name === "string" ? e.name : String(error);
+}
+
 function intHeader(headers: Headers, name: string): number | undefined {
   const value = headers.get(name);
   if (value === null || value.trim() === "") return undefined;
@@ -235,6 +263,11 @@ export class GitHubClient {
    *   gateway error can arrive after GitHub already created the thing.
    */
   async request<T = unknown>(method: HttpMethod, route: string, options: RequestOptions = {}): Promise<GitHubResponse<T>> {
+    // Visible ASCII only. A stray newline is a header injection, and fetch's
+    // own header check would quote the whole value, token included.
+    if (this.token && !/^[\x21-\x7E]+$/.test(this.token)) {
+      throw new GitError("invalid_argument", "The GitHub token contains whitespace, control or non-ASCII characters, which no GitHub token does. Nothing was sent.");
+    }
     const url = new URL(this.baseUrl + route);
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
@@ -260,12 +293,15 @@ export class GitHubClient {
       let response: Response;
       try {
         response = await this.fetchImpl(url.toString(), { method, headers, body });
-      } catch (cause) {
+      } catch (error) {
         if (idempotent && serverRetries < this.retries) {
           await this.sleep(this.backoff(serverRetries++));
           continue;
         }
-        throw new GitHubApiError({ status: 0, method, url: url.toString(), cause });
+        // Text only, scrubbed, and no `cause`: the fetch error (and whatever
+        // it chains) can quote the Authorization header, and a logger that
+        // prints causes would print the token.
+        throw new GitHubApiError({ status: 0, method, url: url.toString(), reason: scrub(failureReason(error), this.token) });
       }
 
       const rateLimit = rateLimitFrom(response.headers);
@@ -276,12 +312,15 @@ export class GitHubClient {
         return { status: response.status, data: data as T, headers: response.headers, links: parseLinkHeader(response.headers.get("link")), rateLimit, requestId };
       }
 
-      const payload = (data && typeof data === "object" ? data : {}) as { message?: string; documentation_url?: string; errors?: unknown[] };
+      // Everything the server said is scrubbed of the token before it goes
+      // anywhere near an error: a server can echo the credential back.
+      const scrubbed = scrubDeep(data, this.token);
+      const payload = (scrubbed && typeof scrubbed === "object" ? scrubbed : {}) as { message?: string; documentation_url?: string; errors?: unknown[] };
       const init = {
         status: response.status,
         method,
         url: url.toString(),
-        githubMessage: payload.message ?? (typeof data === "string" && data ? data : undefined),
+        githubMessage: payload.message ?? (typeof scrubbed === "string" && scrubbed ? scrubbed : undefined),
         documentationUrl: payload.documentation_url,
         errors: payload.errors,
         requestId,

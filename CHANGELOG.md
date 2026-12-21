@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The token no longer travels with an error.** A network failure was thrown
+  as a `GitHubApiError` whose `cause` was the raw `fetch` error, and a fetch
+  error (or what it chains) can quote the request's `Authorization: Bearer …`
+  header; any logger that prints causes printed the token. An error built from
+  GitHub's response body also carried whatever the server echoed, verbatim.
+  Now a network failure carries no `cause`, only its reason as text, and the
+  token is scrubbed (`[REDACTED]`) from that reason and from every string taken
+  from a response body (`message`, `errors`, `documentationUrl`). A token
+  holding whitespace, a control character or a non-ASCII character is refused
+  with `invalid_argument` before anything is sent.
+
+  **What you must do:** upgrade. If your logs may hold such errors, rotate the
+  token. If your code read `error.cause` on a `GitHubApiError` with status 0,
+  read `error.message` instead: it now carries the reason. A token with a
+  trailing newline is now an error rather than a leak: trim it.
 - Patch the Vite development dependency tree for GHSA-p4f5-76q4-ffq7; dev-server only; the published package is unchanged.
 
 ## [0.4.0] — 2026-11-19
