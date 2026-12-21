@@ -227,11 +227,34 @@ export function rateLimitFrom(headers: Headers): RateLimit {
 }
 
 /**
- * Build a path with every interpolated value URL-encoded, so an owner, repo or
- * ref can never change the shape of the path (`feature/x` becomes `feature%2Fx`).
+ * One URL-encoded path segment. Refused with `invalid_argument` when it is a
+ * number that is not a non-negative integer, or a string that is empty, holds
+ * whitespace or a control character, or has a `.` or `..` component:
+ * `encodeURIComponent("..")` is still `..`, so such a value would move the
+ * request to another endpoint carrying the same token, and a server that
+ * decodes `%2F` would do the same with `a/../b`. Git allows none of these in a
+ * ref name; a ref with a slash (`feature/x`) is fine.
+ */
+export function segment(value: string | number): string {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new GitError("invalid_argument", "Refusing a number that is not a non-negative integer as a GitHub API path segment. Nothing was sent.");
+    }
+    return String(value);
+  }
+  if (typeof value !== "string" || value === "" || /[\x00-\x20\x7F]/.test(value) || value.split("/").some((part) => part === "." || part === "..")) {
+    throw new GitError("invalid_argument", 'Refusing an empty value, or one with whitespace, a control character or a "." or ".." component, as a GitHub API path segment: it would change which endpoint the request reaches. Nothing was sent.');
+  }
+  return encodeURIComponent(value);
+}
+
+/**
+ * Build a path with every interpolated value checked and URL-encoded by
+ * `segment`, so an owner, repo or ref can never change the shape of the path
+ * (`feature/x` becomes `feature%2Fx`, and `..` is refused).
  */
 export function path(strings: TemplateStringsArray, ...values: Array<string | number>): string {
-  return strings.reduce((out, s, i) => out + s + (i < values.length ? encodeURIComponent(String(values[i])) : ""), "");
+  return strings.reduce((out, s, i) => out + s + (i < values.length ? segment(values[i]!) : ""), "");
 }
 
 export class GitHubClient {

@@ -1,4 +1,4 @@
-import { GitHubClient, path, type GitHubResponse } from "./client.js";
+import { GitHubClient, path, segment, type GitHubResponse } from "./client.js";
 import type {
   CheckState,
   CreateIssueInput,
@@ -132,7 +132,7 @@ export class GitHubProvider implements GitProvider, IssueProvider {
   }
 
   async compare(ref: ProviderRepositoryRef, base: string, head: string): Promise<Comparison> {
-    const { data } = await this.client.get<any>(`${path`/repos/${ref.owner}/${ref.name}/compare/${base}`}...${encodeURIComponent(head)}`);
+    const { data } = await this.client.get<any>(`${path`/repos/${ref.owner}/${ref.name}/compare/${base}`}...${segment(head)}`);
     return {
       aheadBy: data.ahead_by,
       behindBy: data.behind_by,

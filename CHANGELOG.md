@@ -12,6 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **An owner, repository name, ref or number can no longer change which API
+  endpoint a request reaches.** `encodeURIComponent("..")` is still `..`, so an
+  owner, name or revision of `.` or `..` moved the request to another path,
+  with the token attached. Every interpolated path value now goes through
+  `segment()`, which refuses, with `invalid_argument` and before anything is
+  sent, a string that is empty, holds whitespace or a control character, or
+  has a `.` or `..` component, and a number that is not a non-negative
+  integer. A ref with a slash (`feature/x`) is still sent as one encoded
+  segment.
+
+  **What you must do:** upgrade. A real GitHub owner, repository or ref never
+  takes any of these shapes, so valid calls are unaffected; if you pass input
+  from users, catch `invalid_argument` as you would a 404.
 - **The token no longer travels with an error.** A network failure was thrown
   as a `GitHubApiError` whose `cause` was the raw `fetch` error, and a fetch
   error (or what it chains) can quote the request's `Authorization: Bearer …`
