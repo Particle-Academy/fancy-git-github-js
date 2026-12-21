@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The token is never sent to another origin on a redirect.** Requests used
+  `fetch`'s default `redirect: "follow"`. Global `fetch` strips
+  `Authorization` on a cross-origin hop, but a `fetch` passed in through the
+  `fetch` option (a proxy agent, an instrumentation wrapper) is not bound to,
+  and would carry the token to whatever host the `Location` named. Every
+  request now uses `redirect: "manual"`, and the client follows a redirect
+  itself only for a GET to the same origin (scheme, host and port) as the
+  base URL, at most 5 times, which is what GitHub's own redirects for a
+  renamed repository are. Any other redirect, and any redirect of a write, is
+  a `GitError` with code `unknown`, and nothing is sent to the new location.
+
+  **What you must do:** upgrade. If you pass your own `fetch` and a token may
+  have been exposed this way, rotate it. If you deliberately point the adapter
+  at a host that redirects to another, use the final host as the base URL.
 - **An owner, repository name, ref or number can no longer change which API
   endpoint a request reaches.** `encodeURIComponent("..")` is still `..`, so an
   owner, name or revision of `.` or `..` moved the request to another path,

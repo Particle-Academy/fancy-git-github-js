@@ -18,6 +18,8 @@ const DEFAULT_BASE_URL = "https://api.github.com";
 const USER_AGENT = "@particle-academy/fancy-git-github";
 const IDEMPOTENT = new Set(["GET", "HEAD", "PUT", "PATCH", "DELETE"]);
 const RETRYABLE_STATUS = new Set([500, 502, 503, 504]);
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 5;
 
 export type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -311,11 +313,15 @@ export class GitHubClient {
     const idempotent = IDEMPOTENT.has(method);
     let serverRetries = 0;
     let rateLimitRetried = false;
+    let target = url.toString();
+    let redirects = 0;
 
     for (;;) {
       let response: Response;
       try {
-        response = await this.fetchImpl(url.toString(), { method, headers, body });
+        // Redirects are handled below, never by fetch: an injected fetch is
+        // not bound to strip Authorization on a cross-origin hop.
+        response = await this.fetchImpl(target, { method, headers, body, redirect: "manual" });
       } catch (error) {
         if (idempotent && serverRetries < this.retries) {
           await this.sleep(this.backoff(serverRetries++));
@@ -325,6 +331,15 @@ export class GitHubClient {
         // it chains) can quote the Authorization header, and a logger that
         // prints causes would print the token.
         throw new GitHubApiError({ status: 0, method, url: url.toString(), reason: scrub(failureReason(error), this.token) });
+      }
+
+      if ((response.status >= 300 && response.status < 400 && response.status !== 304) || response.type === "opaqueredirect") {
+        await response.body?.cancel().catch(() => undefined);
+        target = this.redirectTarget(method, url.toString(), target, response);
+        if (++redirects > MAX_REDIRECTS) {
+          throw new GitError("unknown", `GitHub API ${response.status} ${method} ${url.toString()}: too many redirects.`, response.status);
+        }
+        continue;
       }
 
       const rateLimit = rateLimitFrom(response.headers);
@@ -381,6 +396,30 @@ export class GitHubClient {
 
   patch<T = unknown>(route: string, body: unknown): Promise<GitHubResponse<T>> {
     return this.request<T>("PATCH", route, { body });
+  }
+
+  /**
+   * Where a redirect may be followed: only a GET, only a real redirect status,
+   * and only to the same origin (scheme, host and port) as the base URL, so
+   * the token never goes anywhere else. GitHub's own redirects (a renamed or
+   * transferred repository) are all of that kind. Anything else is refused.
+   */
+  private redirectTarget(method: HttpMethod, url: string, current: string, response: Response): string {
+    const location = response.headers.get("location") ?? "";
+    let next: URL | undefined;
+    if (location !== "" && !/[\x00-\x20\x7F\\]/.test(location)) {
+      try {
+        next = new URL(location, current);
+      } catch {
+        next = undefined;
+      }
+    }
+    const sameOrigin = next !== undefined && next.username === "" && next.password === "" && next.origin === new URL(this.baseUrl).origin;
+    if (method !== "GET" || !REDIRECT_STATUS.has(response.status) || !sameOrigin) {
+      const described = response.status ? `${response.status}` : "redirect";
+      throw new GitError("unknown", `GitHub API ${described} ${method} ${url}: a redirect this adapter does not follow. Only a GET to the same origin is followed, so the token stays with the base URL.`, response.status || undefined);
+    }
+    return next!.toString();
   }
 
   private backoff(attempt: number): number {

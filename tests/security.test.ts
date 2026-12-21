@@ -39,6 +39,83 @@ function everyText(value: unknown, seen = new Set<unknown>()): string {
   return [String(value), ...own].join("\n");
 }
 
+/**
+ * A fetch that follows redirects itself unless told `redirect: "manual"`, and
+ * forwards every header as it goes, as an injected fetch (a proxy agent, an
+ * instrumentation wrapper) is free to. Global fetch strips Authorization on a
+ * cross-origin hop; nothing obliges an injected one to.
+ */
+function followingFetch(routes: Record<string, { status: number; location?: string; body?: unknown }>) {
+  const sent: Array<{ url: string; authorization: string | null; redirect: RequestRedirect | undefined }> = [];
+  const fetch = (async (input: string, init: RequestInit = {}) => {
+    let url = input;
+    for (let hop = 0; hop < 10; hop++) {
+      sent.push({ url, authorization: new Headers(init.headers).get("authorization"), redirect: init.redirect });
+      const route = routes[url] ?? { status: 404, body: { message: "no route" } };
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (route.location) headers.location = route.location;
+      const response = new Response(route.body === undefined ? null : JSON.stringify(route.body), { status: route.status, headers });
+      if (route.location && init.redirect !== "manual") {
+        url = new URL(route.location, url).toString();
+        continue;
+      }
+      return response;
+    }
+    throw new Error("too many hops");
+  }) as unknown as typeof globalThis.fetch & { sent: typeof sent };
+  fetch.sent = sent;
+  return fetch;
+}
+
+describe("the token never follows a redirect to another origin", () => {
+  const START = "https://api.github.com/repos/acme/app";
+
+  for (const status of [301, 302, 303, 307, 308]) {
+    for (const location of [
+      "https://evil.example/steal",
+      "http://api.github.com/repos/acme/app",
+      "https://api.github.com:444/x",
+      "https://api.github.com.evil.example/x",
+      "//evil.example/x",
+    ]) {
+      it(`does not follow a ${status} to ${location}`, async () => {
+        const target = new URL(location, START).toString();
+        const fetch = followingFetch({ [START]: { status, location }, [target]: { status: 200, body: REPO } });
+
+        const error = await caught(() => provider(fetch).repository(REF));
+
+        expect(error.code).toBe("unknown");
+        expect(fetch.sent.map((hop) => hop.url)).toEqual([START]);
+      });
+    }
+  }
+
+  it("follows a renamed-repository redirect on the same origin, with the token", async () => {
+    const fetch = followingFetch({ [START]: { status: 301, location: "/repositories/42" }, "https://api.github.com/repositories/42": { status: 200, body: REPO } });
+
+    expect((await provider(fetch).repository(REF)).id).toBe("42");
+    expect(fetch.sent.map((hop) => hop.url)).toEqual([START, "https://api.github.com/repositories/42"]);
+    expect(fetch.sent[1]!.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("never redirects a write, even on the same origin", async () => {
+    const pulls = "https://api.github.com/repos/acme/app/pulls";
+    const fetch = followingFetch({ [pulls]: { status: 307, location: "/x" }, "https://api.github.com/x": { status: 201, body: {} } });
+
+    await caught(() => provider(fetch).createReview(REF, { title: "T", sourceBranch: "f", targetBranch: "main" }));
+
+    expect(fetch.sent.map((hop) => hop.url)).toEqual([pulls]);
+  });
+
+  it("ends a same-origin redirect loop", async () => {
+    const fetch = followingFetch({ [START]: { status: 302, location: START } });
+
+    await caught(() => provider(fetch).repository(REF));
+
+    expect(fetch.sent.length).toBeLessThanOrEqual(6);
+  });
+});
+
 describe("owner, name and refs cannot move the request", () => {
   const NEW_PULL = { title: "T", sourceBranch: "f", targetBranch: "main" };
 
