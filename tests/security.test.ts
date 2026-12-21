@@ -116,6 +116,35 @@ describe("the token never follows a redirect to another origin", () => {
   });
 });
 
+describe("a server's Retry-After is held to 0..maxRetryAfter seconds", () => {
+  function recording(...responses: Parameters<typeof fakeFetch>) {
+    const slept: number[] = [];
+    const fetch = fakeFetch(...responses);
+    const github = new GitHubProvider({ client: new GitHubClient({ token: TOKEN, fetch, sleep: async (ms) => { slept.push(ms); } }) });
+    return { github, slept, fetch };
+  }
+
+  for (const [after, ms] of [["-1", 0], ["3600", 60_000], ["99999999999999999999", 60_000], ["1e9", 60_000], ["2", 2_000]] as const) {
+    it(`a 5xx with Retry-After ${after} waits ${ms} ms`, async () => {
+      const { github, slept } = recording({ status: 503, body: { message: "down" }, headers: { "retry-after": after } }, { body: REPO });
+      await github.repository(REF);
+      expect(slept).toEqual([ms]);
+    });
+  }
+
+  it("a rate limit with a negative Retry-After waits nothing", async () => {
+    const { github, slept } = recording({ status: 429, body: { message: "slow" }, headers: { "retry-after": "-5" } }, { body: REPO });
+    await github.repository(REF);
+    expect(slept).toEqual([0]);
+  });
+
+  it("a rate limit longer than the cap is thrown, not waited", async () => {
+    const { github, slept } = recording({ status: 429, body: { message: "slow" }, headers: { "retry-after": "3600" } }, { body: REPO });
+    expect((await caught(() => github.repository(REF))).code).toBe("rate_limited");
+    expect(slept).toEqual([]);
+  });
+});
+
 describe("owner, name and refs cannot move the request", () => {
   const NEW_PULL = { title: "T", sourceBranch: "f", targetBranch: "main" };
 

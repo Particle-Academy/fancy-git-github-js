@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **A server's `Retry-After` can no longer stall a call.** On a 5xx, the
+  client waited exactly as long as `Retry-After` said before retrying, so a
+  server (or anything able to answer for it) could hold a call for hours, or
+  past what `setTimeout` can represent; a negative value was passed straight
+  through. Every server-supplied wait, on a 5xx and on a rate limit, is now
+  held to between 0 and `maxRetryAfter` seconds (60 by default), as in the PHP
+  twin. A rate limit longer than `maxRetryAfter` is still thrown as a
+  `GitHubRateLimitError` rather than waited out.
+
+  **What you must do:** upgrade. Nothing in your code changes.
 - **The token is never sent to another origin on a redirect.** Requests used
   `fetch`'s default `redirect: "follow"`. Global `fetch` strips
   `Authorization` on a cross-origin hop, but a `fetch` passed in through the

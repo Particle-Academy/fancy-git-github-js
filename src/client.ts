@@ -369,7 +369,7 @@ export class GitHubClient {
       if (retryAfter !== null) {
         if (!rateLimitRetried && retryAfter !== undefined && retryAfter <= this.maxRetryAfter) {
           rateLimitRetried = true;
-          await this.sleep(retryAfter * 1000);
+          await this.sleep(this.clampSeconds(retryAfter) * 1000);
           continue;
         }
         throw new GitHubRateLimitError({ ...init, retryAfter });
@@ -377,7 +377,7 @@ export class GitHubClient {
 
       if (idempotent && RETRYABLE_STATUS.has(response.status) && serverRetries < this.retries) {
         const hinted = intHeader(response.headers, "retry-after");
-        await this.sleep(hinted !== undefined ? hinted * 1000 : this.backoff(serverRetries));
+        await this.sleep(hinted !== undefined ? this.clampSeconds(hinted) * 1000 : this.backoff(serverRetries));
         serverRetries++;
         continue;
       }
@@ -420,6 +420,16 @@ export class GitHubClient {
       throw new GitError("unknown", `GitHub API ${described} ${method} ${url}: a redirect this adapter does not follow. Only a GET to the same origin is followed, so the token stays with the base URL.`, response.status || undefined);
     }
     return next!.toString();
+  }
+
+  /**
+   * A server-supplied wait, held to 0..maxRetryAfter seconds (60 by default,
+   * as in the PHP twin). Unclamped, a huge `Retry-After` on a 5xx stalled the
+   * retry for as long as the server asked, past what `setTimeout` can even
+   * represent, and a negative one was passed straight through.
+   */
+  private clampSeconds(seconds: number): number {
+    return Math.max(0, Math.min(seconds, this.maxRetryAfter));
   }
 
   private backoff(attempt: number): number {
