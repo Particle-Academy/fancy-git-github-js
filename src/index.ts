@@ -37,12 +37,28 @@ export {
 
 export interface GitHubProviderOptions {
   token?: string;
-  /** `https://api.github.com` by default; Enterprise is `https://<host>/api/v3`. */
+  /** `https://api.github.com` by default; Enterprise is `https://<host>/api/v3`. Must be https. */
   baseUrl?: string;
   /** Your own configured client. Takes precedence over `token` and `fetch`. */
   client?: GitHubClient;
   /** A `fetch` to use instead of the global one (proxies, tests). */
   fetch?: typeof globalThis.fetch;
+}
+
+/** GitHub's documented `per_page`: 30 by default, 100 at most. */
+const DEFAULT_PAGE_LENGTH = 30;
+const MIN_PAGE_LENGTH = 1;
+const MAX_PAGE_LENGTH = 100;
+
+/**
+ * The `per_page` for a list call, held to what GitHub serves.
+ * A whole number written as a string counts as a number, because a limit often
+ * comes from a query string; anything else that is not a number is the default.
+ */
+function pageLength(limit: unknown): number {
+  const value = typeof limit === "string" && /^-?[0-9]+$/.test(limit) ? Number(limit) : limit;
+  if (typeof value !== "number" || Number.isNaN(value)) return DEFAULT_PAGE_LENGTH;
+  return Math.trunc(Math.max(MIN_PAGE_LENGTH, Math.min(MAX_PAGE_LENGTH, value)));
 }
 
 /**
@@ -93,7 +109,7 @@ export class GitHubProvider implements GitProvider, IssueProvider {
         "GitHubProvider no longer accepts an Octokit instance: octokit was removed. Pass { token, baseUrl }, or { client: new GitHubClient({ token, baseUrl }) } from @particle-academy/fancy-git-github.",
       );
     }
-    this.baseUrl = options.baseUrl?.replace(/\/$/, "") ?? options.client?.baseUrl ?? "https://api.github.com";
+    this.baseUrl = GitHubClient.normalizeBaseUrl(options.baseUrl ?? options.client?.baseUrl ?? "https://api.github.com");
     this.client = options.client ?? new GitHubClient({ token: options.token, baseUrl: this.baseUrl, fetch: options.fetch });
   }
 
@@ -115,7 +131,7 @@ export class GitHubProvider implements GitProvider, IssueProvider {
   async listReviews(ref: ProviderRepositoryRef, query: ReviewQuery = {}): Promise<Page<Review>> {
     const state = query.state === "merged" || query.state === "closed" ? "closed" : query.state === "open" || query.state === "draft" ? "open" : "all";
     const page = Number(query.cursor ?? "1");
-    const perPage = query.limit ?? 30;
+    const perPage = pageLength(query.limit);
     const response = await this.client.get<any[]>(path`/repos/${ref.owner}/${ref.name}/pulls`, { state, page, per_page: perPage });
     const next = nextCursor(response, page, perPage);
     return { items: response.data.map((item) => this.mapReview(item)), ...(next ? { nextCursor: next } : {}) };
@@ -171,7 +187,7 @@ export class GitHubProvider implements GitProvider, IssueProvider {
    */
   async listIssues(ref: ProviderRepositoryRef, query: IssueQuery = {}): Promise<Page<Issue>> {
     const page = Number(query.cursor ?? "1");
-    const perPage = query.limit ?? 30;
+    const perPage = pageLength(query.limit);
 
     const response = await this.client.get<any[]>(path`/repos/${ref.owner}/${ref.name}/issues`, {
       state: query.state ?? "open",

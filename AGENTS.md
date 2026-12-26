@@ -47,9 +47,14 @@ const providers = new ProviderRegistry().register(github);
   `getIssue`, `createIssue`, `updateIssue`, `commentOnIssue`.
 - `identify(remote)` matches `github.com` remotes for the default base URL, or
   the Enterprise host of `baseUrl` otherwise; any other host returns `null`.
+- `listReviews` and `listIssues` take a `limit` of 1 to 100 (default 30); a number
+  outside that is held to it. `listReviews` with no `state` lists every state.
 
 ## Traps
 
+- **`baseUrl` must be `https`**, with no credentials, query or fragment. Anything
+  else throws `invalid_argument` when the provider or client is built, and the
+  message does not repeat the URL.
 - **`listIssues` pages can hold fewer items than `limit`.** GitHub's issues
   endpoint returns pull requests too; this adapter filters them out, but
   paginates on what GitHub returned. Keep following `nextCursor` rather than

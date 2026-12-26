@@ -221,11 +221,12 @@ describe("provider options", () => {
   });
 
   it("trims a pathological baseUrl in linear time (CodeQL js/polynomial-redos)", () => {
-    // Many '/' not at the end made the old /\/+$/ retry from every slash.
+    // Many '/' not at the end made the old /\/+$/ retry from every slash. Such a
+    // URL is refused now (empty segments), and the time it takes still counts.
     const started = performance.now();
-    const c = new GitHubClient({ baseUrl: `https://h${"/".repeat(100_000)}x` });
+    expect(() => new GitHubClient({ baseUrl: `https://h${"/".repeat(100_000)}x` })).toThrow(/plain segments/);
+    expect(new GitHubClient({ baseUrl: `https://h${"/".repeat(100_000)}` }).baseUrl).toBe("https://h");
     expect(performance.now() - started).toBeLessThan(50);
-    expect(c.baseUrl.endsWith("/x")).toBe(true);
   });
 
   it("refuses an Octokit instance with a message that says what to pass instead", () => {

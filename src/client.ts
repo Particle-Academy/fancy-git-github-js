@@ -43,7 +43,7 @@ export interface GitHubResponse<T> {
 
 export interface GitHubClientOptions {
   token?: string;
-  /** `https://api.github.com` by default; Enterprise is `https://<host>/api/v3`. */
+  /** `https://api.github.com` by default; Enterprise is `https://<host>/api/v3`. Must be https. */
   baseUrl?: string;
   /** Defaults to global `fetch`. */
   fetch?: typeof globalThis.fetch;
@@ -176,6 +176,10 @@ export function parseLinkHeader(header: string | null | undefined): Record<strin
   return links;
 }
 
+function invalid(message: string): GitError {
+  return new GitError("invalid_argument", message);
+}
+
 function trimTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 47 /* "/" */) end--;
@@ -268,12 +272,63 @@ export class GitHubClient {
   private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: GitHubClientOptions = {}) {
-    this.baseUrl = trimTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL);
+    this.baseUrl = GitHubClient.normalizeBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL);
     this.token = options.token;
     this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args));
     this.retries = options.retries ?? 3;
     this.maxRetryAfter = options.maxRetryAfter ?? 60;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  /**
+   * Validate a base URL and return its canonical form: https, a lower-case
+   * host, an optional port and path, and no trailing slash.
+   *
+   * The URL is deliberately NOT echoed in the error, because a rejected URL may
+   * be one carrying a password.
+   */
+  static normalizeBaseUrl(url: string): string {
+    // Control characters, whitespace and backslashes first: parsers disagree
+    // about all three, and a URL two parsers read differently is how a request
+    // reaches a host other than the one that was checked.
+    if (typeof url !== "string" || url === "" || /[\x00-\x20\x7F\\]/.test(url)) {
+      throw invalid("The GitHub base URL is empty or contains whitespace, control characters or a backslash.");
+    }
+
+    const separator = url.indexOf("://");
+    if (separator < 1) {
+      throw invalid("The GitHub base URL must be an absolute https URL, such as https://github.example.com/api/v3.");
+    }
+    if (url.slice(0, separator).toLowerCase() !== "https") {
+      throw invalid("The GitHub base URL must use https. Over plain http the access token is readable by anything on the network path.");
+    }
+    if (url.includes("?") || url.includes("#")) {
+      throw invalid("The GitHub base URL must not contain a query string or fragment.");
+    }
+
+    const rest = url.slice(separator + 3);
+    const slash = rest.indexOf("/");
+    const authority = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase();
+    if (authority.includes("@")) {
+      throw invalid("The GitHub base URL must not contain credentials. Pass the token as the token option.");
+    }
+
+    const match = /^(\[[^\]]*\]|[^:]*)(?::([0-9]{1,5}))?$/.exec(authority);
+    const host = match?.[1] ?? "";
+    const port = match?.[2] === undefined ? undefined : Number(match[2]);
+    const isHostname = /^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*$/.test(host);
+    const isIpv6 = /^\[[0-9a-f:.]+\]$/.test(host) && URL.canParse(`https://${host}`);
+    if ((!isHostname && !isIpv6) || (port !== undefined && (port < 1 || port > 65535))) {
+      throw invalid("The GitHub base URL does not have a valid host name and port.");
+    }
+
+    // Plain segments only: no percent-encoding, no empty or dot segments.
+    const path = trimTrailingSlashes(slash === -1 ? "" : rest.slice(slash + 1));
+    if (path !== "" && path.split("/").some((part) => !/^[A-Za-z0-9._~-]+$/.test(part) || /^\.+$/.test(part))) {
+      throw invalid("The GitHub base URL path may only be made of plain segments, such as /api/v3.");
+    }
+
+    return `https://${authority}${path === "" ? "" : `/${path}`}`;
   }
 
   /**
