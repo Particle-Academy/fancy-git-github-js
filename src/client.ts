@@ -263,6 +263,12 @@ export function path(strings: TemplateStringsArray, ...values: Array<string | nu
   return strings.reduce((out, s, i) => out + s + (i < values.length ? segment(values[i]!) : ""), "");
 }
 
+/** Checked on the DECODED path, so `%2e%2e` and `..%2F..` are caught too. A query may hold anything. */
+function hasDotSegment(route: string): boolean {
+  const decoded = route.split(/[?#]/, 1)[0]!.replace(/%2e/gi, ".").replace(/%2f/gi, "/");
+  return decoded.split("/").some((part) => part === "." || part === "..");
+}
+
 export class GitHubClient {
   readonly baseUrl: string;
   private readonly token?: string;
@@ -348,7 +354,7 @@ export class GitHubClient {
     if (this.token && !/^[\x21-\x7E]+$/.test(this.token)) {
       throw new GitError("invalid_argument", "The GitHub token contains whitespace, control or non-ASCII characters, which no GitHub token does. Nothing was sent.");
     }
-    const url = new URL(this.baseUrl + route);
+    const url = this.resolve(route);
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
@@ -439,6 +445,23 @@ export class GitHubClient {
 
       throw new GitHubApiError(init);
     }
+  }
+
+  /**
+   * The URL of a route under the base URL, which is the only place the token
+   * goes. The two are joined as text, so without this a route of
+   * `@evil.example/x` or `.evil.example/x` would change the host, and one with a
+   * dot segment would leave `/api/v3`. The route is not echoed.
+   */
+  private resolve(route: string): URL {
+    const base = new URL(this.baseUrl);
+    const root = base.pathname === "/" ? "/" : `${base.pathname}/`;
+    const plain = typeof route === "string" && route.startsWith("/") && !route.startsWith("//") && !/[\s\x00-\x20\x7F-\x9F\\]/.test(route) && !hasDotSegment(route);
+    const url = plain ? new URL(this.baseUrl + route) : undefined;
+    if (!url || url.origin !== base.origin || !url.pathname.startsWith(root)) {
+      throw invalid('Refusing this GitHub API route: it must start with a single "/" and stay under the base URL, with no backslash, whitespace, control character or "." or ".." segment. Nothing was sent.');
+    }
+    return url;
   }
 
   get<T = unknown>(route: string, query?: RequestOptions["query"]): Promise<GitHubResponse<T>> {

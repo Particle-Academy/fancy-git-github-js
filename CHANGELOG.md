@@ -25,6 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   URL carries a user name or password, take it out. `https://host/api/v3`
   still works for GitHub Enterprise.
 
+- **A route can no longer send the token to another host.** `GitHubClient.request()`,
+  `get()`, `post()` and `patch()` joined the route to the base URL as text, so a
+  route such as `@evil.example/x` or `.evil.example/x` changed the host, and one
+  with a dot segment left `/api/v3`. A route must now start with a single `/` and stay
+  under the base URL, with no backslash, whitespace, control character or `.` or `..`
+  segment, encoded or not. Anything else throws `invalid_argument` before anything is
+  sent, and the message does not repeat the route. `GitHubProvider` was not affected:
+  it builds its own routes.
+
+  **What you must do:** upgrade if you call `GitHubClient` yourself. Start every route
+  with `/`, and percent-encode a space, which the client used to encode for you. The
+  `path` template does both for the values you give it. If a route ever came from
+  input you do not control, replace the token.
+
 ### Fixed
 
 - **`limit` is held to GitHub's 1 to 100 in `listReviews` and `listIssues`.** It was

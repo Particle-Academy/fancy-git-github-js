@@ -55,6 +55,9 @@ const providers = new ProviderRegistry().register(github);
 - **`baseUrl` must be `https`**, with no credentials, query or fragment. Anything
   else throws `invalid_argument` when the provider or client is built, and the
   message does not repeat the URL.
+- **A `GitHubClient` route starts with a single `/` and stays under `baseUrl`.** One
+  with a backslash, whitespace, a control character or a `.` or `..` segment throws
+  `invalid_argument` and nothing is sent. Encode the values you put in it.
 - **`listIssues` pages can hold fewer items than `limit`.** GitHub's issues
   endpoint returns pull requests too; this adapter filters them out, but
   paginates on what GitHub returned. Keep following `nextCursor` rather than

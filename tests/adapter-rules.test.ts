@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { GitError } from "@particle-academy/fancy-git";
 import { GitHubClient, GitHubProvider } from "../src/index.js";
+import { path } from "../src/client.js";
 import { fakeFetch } from "./support/fake-fetch.js";
 
 const TOKEN = "fake-token-0001";
@@ -121,5 +122,70 @@ describe("a limit is held to what GitHub accepts", () => {
     const fetch = fakeFetch({ body: Array.from({ length: 100 }, () => pull) });
     const page = await new GitHubProvider({ fetch: fetch as unknown as typeof globalThis.fetch }).listReviews(REF, { limit: 500 });
     expect(page.nextCursor).toBe("2");
+  });
+});
+
+describe("a route the token must not go to is refused before anything is sent", () => {
+  const routes: Array<[string, unknown]> = [
+    ["a host change by userinfo", "@evil.example/x"],
+    ["a longer host name", ".evil.example/x"],
+    ["a port with a password", ":x@evil.example/"],
+    ["another port", ":8443/x"],
+    ["a relative route", "repos/acme/app"],
+    ["an absolute URL", "https://evil.example/x"],
+    ["two slashes", "//evil.example/x"],
+    ["empty", ""],
+    ["only a query", "?x=1"],
+    ["a backslash", "/\\evil.example/x"],
+    ["a leading space", " /user"],
+    ["a space", "/repos/acme/a b"],
+    ["a newline", "/user\n"],
+    ["a tab", "/\t/evil.example"],
+    ["a control character", "/user\x00"],
+    ["a no-break space", "/user\u00A0"],
+    ["a dot segment", "/../../admin"],
+    ["a dot segment inside the API", "/repos/../user"],
+    ["a single dot", "/./user"],
+    ["a trailing dot segment", "/repos/.."],
+    ["an encoded dot segment", "/%2e%2e/%2E%2E/admin"],
+    ["a half-encoded dot segment", "/.%2e/admin"],
+    ["dots around an encoded slash", "/repos/..%2F..%2Fadmin"],
+    ["dots before a query", "/repos/..?x=1"],
+    ["not a string", undefined],
+  ];
+  const calls: Array<[string, (client: GitHubClient, route: string) => unknown]> = [
+    ["request", (client, route) => client.request("DELETE", route)],
+    ["get", (client, route) => client.get(route)],
+    ["post", (client, route) => client.post(route, {})],
+    ["patch", (client, route) => client.patch(route, {})],
+  ];
+
+  for (const baseUrl of ["https://api.github.com", "https://ghe.example.com/api/v3"]) {
+    it.each(routes)(`%s, against ${baseUrl}`, async (_, route) => {
+      for (const [, call] of calls) {
+        const fetch = fakeFetch({ body: {} });
+        const client = new GitHubClient({ token: TOKEN, baseUrl, fetch: fetch as unknown as typeof globalThis.fetch });
+        const error = await caught(() => call(client, route as string));
+
+        expect(error.code).toBe("invalid_argument");
+        expect(error.message).toContain("route");
+        expect(error.message).not.toMatch(/evil|admin|acme/);
+        expect(fetch.calls).toHaveLength(0);
+      }
+    });
+  }
+
+  it.each([
+    ["https://api.github.com", "/user", "https://api.github.com/user"],
+    ["https://api.github.com", "/", "https://api.github.com/"],
+    ["https://api.github.com", "/search/issues?q=is%3Aopen+a/../b", "https://api.github.com/search/issues?q=is%3Aopen+a/../b"],
+    ["https://api.github.com", "/repos/acme/app/compare/v1.0...feature%2Fx", "https://api.github.com/repos/acme/app/compare/v1.0...feature%2Fx"],
+    ["https://api.github.com", "/repos/acme/.github", "https://api.github.com/repos/acme/.github"],
+    ["https://ghe.example.com:8443/api/v3", "/user", "https://ghe.example.com:8443/api/v3/user"],
+    ["https://ghe.example.com/api/v3/", path`/repos/${"acme"}/${"app"}/git/ref/${"heads/a b".replace(" ", "-")}`, "https://ghe.example.com/api/v3/repos/acme/app/git/ref/heads%2Fa-b"],
+  ])("%s takes %s", async (baseUrl, route, url) => {
+    const fetch = fakeFetch({ body: {} });
+    await new GitHubClient({ token: TOKEN, baseUrl, fetch: fetch as unknown as typeof globalThis.fetch }).get(route);
+    expect(fetch.calls.map((call) => call.url)).toEqual([url]);
   });
 });
